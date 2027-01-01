@@ -155,6 +155,17 @@ def traffic_table():
                  out, 1)
 
 
+def memory_table():
+    groups = group(load("memory"), "place", "version")
+    out = []
+    for place in ("same", "shifted"):
+        for v in VERSIONS:
+            rows = groups[place, v]
+            out.append([place, v, f"{median(rows, 'caller_peak_kb') * 1024 / 1e6:.0f}",
+                        f"{median(rows, 'others_peak_kb') * 1024 / 1e6:.0f}"])
+    return table(["output", "version", "caller, MB", "other localities (largest), MB"], out, 2)
+
+
 def summary():
     rows = load("main")
     out = []
@@ -233,6 +244,7 @@ BLOCKS = {
     "main-1g-same": lambda: main_table("1G", "same"),
     "main-1g-shifted": lambda: main_table("1G", "shifted"),
     "traffic": traffic_table,
+    "memory": memory_table,
     "repeat": repeat_table,
 }
 

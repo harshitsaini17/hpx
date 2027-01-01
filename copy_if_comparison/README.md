@@ -116,6 +116,23 @@ How to read it:
   the caller, and each added locality adds to its traffic.
 - **`direct` stays at 4 MB for 50%:** that is the caller's own share of the values.
 
+Growth of the peak memory of a process during a call. 256 MB of `double` on 4 localities, 50%
+matches, no network limit:
+
+<!-- begin memory -->
+| output | version | caller, MB | other localities (largest), MB |
+| :--- | :--- | ---: | ---: |
+| same | mask | 144 | 75 |
+| same | relay | 104 | 72 |
+| same | direct | 40 | 105 |
+| shifted | mask | 123 | 75 |
+| shifted | relay | 72 | 41 |
+| shifted | direct | 40 | 41 |
+<!-- end memory -->
+
+With `mask` and `relay` the values are stored on the caller on their way. `direct` needs less
+memory there, but can need more on the localities that receive the values.
+
 Time of a call, 4 localities, 1 Gbit/s, output on the same localities as the input. Medians,
 and ratios with 95% intervals:
 
@@ -227,6 +244,10 @@ About the calls:
   included.
 - The network loses no packets, and all links have the same delay and rate.
 
+About the memory:
+- It is the growth of the peak memory of a process during its first call, with a new process
+  for each version, 5 times each. It includes the buffers of HPX and the allocator.
+
 About the traffic:
 - It is counted by the kernel for the network interface of each locality, so it includes the
   TCP/IP headers and the messages of HPX itself.
@@ -282,6 +303,9 @@ than both in every round.
 - `relay` and `direct` only support `par`. The owners keep the masks of the whole input until
   the copy (one byte for each element). They are released if a predicate throws, but there is
   no solution for a locality that fails in between.
+- `mask` handles at most eight chunks of 128 MiB at once. `relay` has the same limit for the
+  values, `direct` has none yet: an owner sends all its chunks at once. Large partitions
+  would need such a limit.
 
 ## Run it again
 

@@ -49,9 +49,15 @@ def traffic():  # bytes only, there are more localities than cores
         yield setting("unlimited", n, KB=8000 * n, PERMILLE=pm, PLACE=place, ROUNDS=2)
 
 
+def memory():  # a new process for each version, the peak of the first call
+    for v, place in itertools.product(("mask", "relay", "direct"), PLACES):
+        yield setting("unlimited", ONLY=v, KB=256000, PERMILLE=500, PLACE=place)
+
+
 EXPERIMENTS = {
     "main": (main_grid, PASSES),
     "traffic": (traffic, min(PASSES, 2)),
+    "memory": (memory, PASSES),
 }
 
 
