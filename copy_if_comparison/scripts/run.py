@@ -54,10 +54,24 @@ def memory():  # a new process for each version, the peak of the first call
         yield setting("unlimited", ONLY=v, KB=256000, PERMILLE=500, PLACE=place)
 
 
+def chunks():  # 16 chunks in each partition
+    for pm, place in ((10, "same"), (500, "same"), (500, "shifted"), (1000, "shifted")):
+        yield setting("1G", KB=128000, CHUNK_KB=2000, PERMILLE=pm, PLACE=place, ROUNDS=3)
+
+
+def chunks_memory():
+    for v, (pm, place) in itertools.product(
+        ("mask", "relay", "direct", "limited", "spread"), ((500, "same"), (1000, "shifted"))
+    ):
+        yield setting("1G", ONLY=v, KB=256000, CHUNK_KB=4000, PERMILLE=pm, PLACE=place)
+
+
 EXPERIMENTS = {
     "main": (main_grid, PASSES),
     "traffic": (traffic, min(PASSES, 2)),
     "memory": (memory, PASSES),
+    "chunks": (chunks, PASSES),
+    "chunks_memory": (chunks_memory, PASSES),
 }
 
 

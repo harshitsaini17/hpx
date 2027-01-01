@@ -198,6 +198,40 @@ All networks. "Faster" means that the whole interval is on one side of 1:
 `direct` is faster than `mask` for 64 MB in all 24 settings. The slower the network, the
 larger the difference. For 10 kB there is often no clear winner.
 
+### Several chunks in a partition
+
+#9219 works on at most eight chunks at the same time, in the order of the input. Here each
+partition has 16 chunks, so that these eight are often all on one locality. `direct` has the
+same limit in two variants: in input order, and with chunks from all localities in turn. The
+second is possible because all positions are known before the first copy. 128 MB of `double`
+in chunks of 2 MB, 4 localities, 1 Gbit/s:
+
+<!-- begin chunks -->
+| ms | 1%, same | 50%, same | 50%, shifted | 100%, shifted |
+| :--- | ---: | ---: | ---: | ---: |
+| `mask`, 8 chunks | 284 | 831 | 626 | 1491 |
+| `relay`, 8 chunks | 70.2 | 604 | 443 | 1312 |
+| `direct`, no limit | 51.3 | 314 | 182 | 443 |
+| `direct`, 8 chunks, input order | 81.4 | 450 | 361 | 1102 |
+| `direct`, 8 chunks, in turn | 54.9 | 320 | 186 | 389 |
+<!-- end chunks -->
+
+Growth of the peak memory for 256 MB in chunks of 4 MB:
+
+<!-- begin chunks-memory -->
+| MB | 50%, same: caller | others (largest) | 100%, shifted: caller | others (largest) |
+| :--- | ---: | ---: | ---: | ---: |
+| `mask`, 8 chunks | 22 | 18 | 46 | 41 |
+| `relay`, 8 chunks | 15 | 25 | 41 | 41 |
+| `direct`, no limit | 13 | 55 | 89 | 89 |
+| `direct`, 8 chunks, input order | 11 | 29 | 41 | 45 |
+| `direct`, 8 chunks, in turn | 13 | 23 | 25 | 25 |
+<!-- end chunks-memory -->
+
+With the limit in input order `direct` loses much of its speed, as most localities wait. With
+chunks from all localities in turn it is about as fast as without a limit, and needs much less
+memory if all values move.
+
 ## Environment
 
 | | |
@@ -235,7 +269,8 @@ About the data:
   partition *i* of the output is on locality *i* + 1.
 - The matches are spread randomly and evenly over the input, and are the same in all runs.
 - The predicate is cheap: a hash of the value and a comparison.
-- Each partition fits into one chunk of 128 MiB, so the splitting into chunks isn't timed.
+- Each partition fits into one chunk of 128 MiB, except in "Several chunks in a partition". The
+  chunks there are much smaller than the default of #9219, to fit into the memory of a laptop.
 
 About the calls:
 - The caller is locality 0, which also owns a part of the input and the output.
@@ -268,12 +303,12 @@ tests also use uneven partitions, sub-ranges, other element types, and throwing 
 <!-- begin check -->
 | localities | seeds | calls | with a throwing predicate | failed |
 | ---: | ---: | ---: | ---: | ---: |
-| 1 | 10 | 10,800 | 807 | 0 |
-| 2 | 10 | 10,800 | 807 | 0 |
-| 3 | 10 | 10,800 | 807 | 0 |
-| 4 | 10 | 10,800 | 807 | 0 |
+| 1 | 10 | 18,000 | 1,345 | 0 |
+| 2 | 10 | 18,000 | 1,345 | 0 |
+| 3 | 10 | 18,000 | 1,345 | 0 |
+| 4 | 10 | 18,000 | 1,345 | 0 |
 
-43,200 calls, 0 failed. With a deliberate bug in one version (`BREAK=1`), 50 of 180 calls are reported as wrong.
+72,000 calls, 0 failed. With a deliberate bug in one version (`BREAK=1`), 50 of 300 calls are reported as wrong.
 <!-- end check -->
 
 The time measurements were repeated from scratch. Change of the ratios:
@@ -304,8 +339,7 @@ than both in every round.
   the copy (one byte for each element). They are released if a predicate throws, but there is
   no solution for a locality that fails in between.
 - `mask` handles at most eight chunks of 128 MiB at once. `relay` has the same limit for the
-  values, `direct` has none yet: an owner sends all its chunks at once. Large partitions
-  would need such a limit.
+  values. `direct` has no limit if not stated otherwise.
 
 ## Run it again
 

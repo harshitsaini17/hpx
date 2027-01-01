@@ -166,6 +166,35 @@ def memory_table():
     return table(["output", "version", "caller, MB", "other localities (largest), MB"], out, 2)
 
 
+CHUNK_VERSIONS = {
+    "mask": "`mask`, 8 chunks", "relay": "`relay`, 8 chunks", "direct": "`direct`, no limit",
+    "limited": "`direct`, 8 chunks, input order", "spread": "`direct`, 8 chunks, in turn",
+}
+
+
+def chunks_table():
+    groups = group(load("chunks"), "permille", "place")
+    settings = ((10, "same"), (500, "same"), (500, "shifted"), (1000, "shifted"))
+    out = []
+    for v, name in CHUNK_VERSIONS.items():
+        out.append([name, *(ms(median([r for r in groups[s] if r["version"] == v]))
+                            for s in settings)])
+    return table(["ms", *(f"{pm / 10:.0f}%, {place}" for pm, place in settings)], out, 1)
+
+
+def chunks_memory_table():
+    groups = group(load("chunks_memory"), "permille", "place", "version")
+    out = []
+    for v, name in CHUNK_VERSIONS.items():
+        row = [name]
+        for s in ((500, "same"), (1000, "shifted")):
+            row += [f"{median(groups[(*s, v)], key) * 1024 / 1e6:.0f}"
+                    for key in ("caller_peak_kb", "others_peak_kb")]
+        out.append(row)
+    return table(["MB", "50%, same: caller", "others (largest)", "100%, shifted: caller",
+                  "others (largest)"], out, 1)
+
+
 def summary():
     rows = load("main")
     out = []
@@ -245,6 +274,8 @@ BLOCKS = {
     "main-1g-shifted": lambda: main_table("1G", "shifted"),
     "traffic": traffic_table,
     "memory": memory_table,
+    "chunks": chunks_table,
+    "chunks-memory": chunks_memory_table,
     "repeat": repeat_table,
 }
 

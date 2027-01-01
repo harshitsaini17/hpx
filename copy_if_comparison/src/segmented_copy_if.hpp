@@ -51,6 +51,17 @@ namespace study {
         direct
     };
 
+    struct options
+    {
+        // elements in a chunk, 0: the same as in PR 9219
+        std::ptrdiff_t chunk_size = 0;
+        // route::direct: chunks that are copied at the same time, 0: all
+        std::size_t window = 0;
+        // route::direct: take the chunks from all localities in turn, instead
+        // of in the order of the input
+        bool spread = false;
+    };
+
     // selections currently kept on this locality; has to be zero afterwards
     inline std::atomic<std::int64_t> live_selections{0};
 
@@ -227,7 +238,8 @@ namespace study {
     }
 
     template <typename I, typename O, typename Pred>
-    O copy_if(route r, I first, I last, O dest, Pred pred)
+    O copy_if(
+        route r, I first, I last, O dest, Pred pred, options const& opt = {})
     {
         if (first == last)
             return dest;
@@ -238,10 +250,11 @@ namespace study {
         using out_local = typename target::local_iterator;
         using T = typename std::iterator_traits<I>::value_type;
 
-        // same chunks and same window as PR 9219
-        constexpr auto chunk_size =
+        // by default the same chunks as PR 9219, and always its window for relay
+        auto const chunk_size = opt.chunk_size != 0 ?
+            opt.chunk_size :
             static_cast<std::ptrdiff_t>(pd::max_capture_batch_elements<T, T>());
-        constexpr std::size_t window = 8;
+        std::size_t const window = r == route::relay ? 8 : opt.window;
 
         // 1. count
         std::vector<hpx::id_type> owners;
@@ -331,7 +344,29 @@ namespace study {
             }
         }
 
-        // 3. copy. Only values that go through the caller need the window.
+        // All positions are known, so the chunks can be copied in any order.
+        std::vector<std::size_t> order;
+        if (r == route::direct && opt.spread)
+        {
+            std::map<std::uint32_t, std::vector<std::size_t>> by_owner;
+            for (std::size_t i = 0; i != owners.size(); ++i)
+                by_owner[locality_id(owners[i])].push_back(i);
+            for (std::size_t k = 0; order.size() != owners.size(); ++k)
+            {
+                for (auto const& chunks : by_owner)
+                {
+                    if (k < chunks.second.size())
+                        order.push_back(chunks.second[k]);
+                }
+            }
+        }
+        else
+        {
+            for (std::size_t i = 0; i != owners.size(); ++i)
+                order.push_back(i);
+        }
+
+        // 3. copy
         std::vector<hpx::future<void>> work;
         auto finish = [&] {
             hpx::wait_all_nothrow(work);
@@ -339,8 +374,11 @@ namespace study {
                 f.get();
             work.clear();
         };
-        for (std::size_t i = 0; i != counts.size(); ++i)
+        for (std::size_t const i : order)
         {
+            if (window != 0 && work.size() >= window)
+                finish();
+
             if (pieces[i].empty())
             {
                 work.push_back(release(i));
@@ -375,8 +413,6 @@ namespace study {
                     for (auto& w : writes)
                         w.get();
                 }));
-            if (work.size() == window)
-                finish();
         }
         finish();
         return result;

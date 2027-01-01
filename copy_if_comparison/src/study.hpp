@@ -267,30 +267,45 @@ enum class version : int
 {
     mask,
     relay,
-    direct
+    direct,
+    limited,    // direct with at most eight chunks at the same time
+    spread      // the same, with chunks from all localities in turn
 };
-constexpr version versions[] = {version::mask, version::relay, version::direct};
+constexpr version versions[] = {version::mask, version::relay, version::direct,
+    version::limited, version::spread};
 
 constexpr char const* name_of(version v)
 {
     return v == version::mask ? "mask" :
         v == version::relay   ? "relay" :
-                                "direct";
+        v == version::direct  ? "direct" :
+        v == version::limited ? "limited" :
+                                "spread";
 }
 
 template <typename It>
-It run(version v, It first, It last, It dest, selects const& pred)
+It run(version v, It first, It last, It dest, selects const& pred,
+    std::int64_t chunk_size = 0)
 {
     if (v == version::mask)
+    {
+        if (chunk_size != 0)
+            return hpx::parallel::detail::run_copy_if(
+                hpx::execution::par, first, last, dest, pred, chunk_size);
         return hpx::parallel::detail::run_copy_if(
             hpx::execution::par, first, last, dest, pred);
+    }
 
     static bool const broken = std::getenv("BREAK") != nullptr;
     if (broken && v == version::direct && last != first)
         --last;
+    study::options opt;
+    opt.chunk_size = chunk_size;
+    opt.window = v == version::limited || v == version::spread ? 8 : 0;
+    opt.spread = v == version::spread;
     return study::copy_if(
         v == version::relay ? study::route::relay : study::route::direct, first,
-        last, dest, pred);
+        last, dest, pred, opt);
 }
 
 inline std::int64_t env(char const* name, std::int64_t def)
@@ -370,6 +385,9 @@ void check(
                 if (pred.match(k))
                     *e++ = k;
 
+            // small chunks, so that there are more than fit into the window
+            std::int64_t const chunks[] = {0, 1, 7, 50};
+            std::int64_t const chunk_size = n > 300 ? 0 : chunks[c % 4];
             for (auto const& v : versions)
             {
                 set(out, 0);
@@ -379,7 +397,7 @@ void check(
                 try
                 {
                     auto const r = run(v, in.begin() + first, in.begin() + last,
-                        out.begin() + offset, pred);
+                        out.begin() + offset, pred, chunk_size);
                     if (r - out.begin() != e - expected.begin())
                         why = "returned position";
                 }
@@ -445,7 +463,11 @@ int bench(std::string const& type)
         expected += pred.match(k);
 
     int failed = 0;
-    std::vector<version> order(std::begin(versions), std::end(versions));
+    // the variants of direct with a limit only run if there is a chunk size
+    std::int64_t const chunk_size =
+        env("CHUNK_KB", 0) * 1000 / std::int64_t(element);
+    std::vector<version> order(std::begin(versions),
+        chunk_size != 0 ? std::end(versions) : std::begin(versions) + 3);
     std::mt19937_64 gen(static_cast<std::uint64_t>(env("SEED", 1)));
     std::string const only = env_text("ONLY", "");
     if (!only.empty())
@@ -461,7 +483,8 @@ int bench(std::string const& type)
             set(out, 0);
             auto const before = sample_all(true);
             auto const t0 = std::chrono::steady_clock::now();
-            auto const end = run(v, in.begin(), in.end(), out.begin(), pred);
+            auto const end =
+                run(v, in.begin(), in.end(), out.begin(), pred, chunk_size);
             double const ms = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - t0)
                                   .count();

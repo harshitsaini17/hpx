@@ -13,6 +13,7 @@
 //   MODE=check  CASES=<vector pairs per type> SEED=<n>
 //   MODE=bench  TYPE=int|double|big|string KB=<input size> PERMILLE=<matches>
 //               PLACE=same|shifted ROUNDS=<n> SEED=<order of the versions>
+//               CHUNK_KB=<chunk size, 128 MiB by default>
 //               ONLY=<version>  first call only, for the peak memory
 //   BREAK=1     direct drops one element, the tests have to notice it
 #include <hpx/hpx_main.hpp>
