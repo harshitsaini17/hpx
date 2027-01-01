@@ -79,7 +79,8 @@ Each value travels at most once, and the caller only handles counts and position
 - **Traffic of the caller** grows with the whole input for `mask` and `relay`. For `direct`
   it is limited by the caller's own part of the input and output.
 - **Small inputs:** for 10 kB `mask` is up to 0.4 ms faster than `direct`, which needs one
-  more round trip if the output is on the caller. With two localities `relay` and `direct` are equally fast.
+  more round trip if the output is on the caller.
+- **Two localities:** `relay` and `direct` are equally fast.
 
 Traffic in and out of the caller, 8 MB of `double` on each locality:
 
@@ -180,11 +181,24 @@ All networks. "Faster" means that the whole interval is on one side of 1:
 `direct` is faster than `mask` for 64 MB in all 24 settings. The slower the network, the
 larger the difference. For 10 kB there is often no clear winner.
 
-## How it was measured
+## Environment
 
-Each locality is a process in its own Linux network namespace with its own core and one
-worker thread. `netem` sets delay and rate, HPX uses the TCP parcelport. Measured without
-HPX, this network has:
+| | |
+| :--- | :--- |
+| CPU | AMD Ryzen 5 5600H, 6 cores, 12 hardware threads, governor `powersave` |
+| Memory | 15 GiB, all localities together limited to 4 GB without swap |
+| System | Linux 7.3.11 (Arch), a laptop with a running desktop |
+| Compiler | GCC 16.2.1, CMake build type `Release` |
+| HPX | `7bb1bdfea4` (master `6232939f77` with [#9242][9242]), tcmalloc, Boost 1.90.0, Hwloc 2.12.0 |
+| Communication | TCP parcelport of HPX |
+| Localities | one process each, in its own network namespace, pinned to its own core, one worker thread |
+| Date | 2027-01-01 |
+
+The newer commit of #9242 in this branch only changes a test.
+
+The namespaces are joined by a bridge. `netem` delays what a locality sends, and limits the
+rate in both directions ([scripts/netsim.sh](scripts/netsim.sh)). Measured without HPX, this
+network has:
 
 <!-- begin network -->
 | network | one-way delay (set) | rate (set) | round trip (measured) | throughput (measured) |
@@ -194,9 +208,41 @@ HPX, this network has:
 | 1 Gbit/s | 100 µs | 1 Gbit/s | 234 µs | 0.95 Gbit/s |
 <!-- end network -->
 
-Each setting ran in 5 passes of new processes with 6 rounds each, in random order. Every
-result is compared with a sequential reference. The correctness tests also use uneven
-partitions, sub-ranges, other element types, and throwing predicates:
+## Assumptions
+
+About the data:
+- The elements are `double`. 10 kB, 1 MB, and 64 MB are the sizes of the whole input, with
+  1 MB = 1,000,000 bytes.
+- The input and the output have the same size, and one partition of equal size on each
+  locality. "Same" means that partition *i* of both is on locality *i*. "Shifted" means that
+  partition *i* of the output is on locality *i* + 1.
+- The matches are spread randomly and evenly over the input, and are the same in all runs.
+- The predicate is cheap: a hash of the value and a comparison.
+- Each partition fits into one chunk of 128 MiB, so the splitting into chunks isn't timed.
+
+About the calls:
+- The caller is locality 0, which also owns a part of the input and the output.
+- There is one call at a time, with `hpx::execution::par`, and nothing else uses the network.
+- The time is the wall time of the call on the caller. Filling and comparing the vectors isn't
+  included.
+- The network loses no packets, and all links have the same delay and rate.
+
+About the traffic:
+- It is counted by the kernel for the network interface of each locality, so it includes the
+  TCP/IP headers and the messages of HPX itself.
+- It was measured without delay and rate limit. With 8 and 12 localities several of them share
+  a core, which is why no times are given for these runs.
+
+## How it was measured
+
+Each setting ran in 5 passes of new processes (2 for the traffic). A process makes one call of
+each version that isn't counted, then 6 rounds (2 for the traffic) with one call of each
+version. The settings and the versions of a round run in random order. The ratios compare
+calls of the same round, and their intervals are from a bootstrap over passes and rounds. No
+run failed or was left out.
+
+Every result is compared with the expected one, also in the benchmark. The correctness
+tests also use uneven partitions, sub-ranges, other element types, and throwing predicates:
 
 <!-- begin check -->
 | localities | seeds | calls | with a throwing predicate | failed |
@@ -228,11 +274,14 @@ than both in every round.
 
 ## Limits
 
-- One laptop (Ryzen 5 5600H, 6 cores, GCC 16.2) and a simulated network. The traffic carries
-  over to a cluster, the times don't.
-- Times are for 4 localities, traffic for up to 12. Matches are spread evenly.
-- `relay` and `direct` only support `par`. They keep state on the owner between two actions,
-  and have no solution for a locality that fails in between.
+- One machine and a simulated network. The localities share memory bandwidth and cache. The
+  traffic carries over to a cluster, the times don't.
+- Times are for 4 localities, traffic for up to 12.
+- Not measured here: more worker threads, other element types, clustered matches, several
+  partitions on a locality, other parcelports (MPI, LCI).
+- `relay` and `direct` only support `par`. The owners keep the masks of the whole input until
+  the copy (one byte for each element). They are released if a predicate throws, but there is
+  no solution for a locality that fails in between.
 
 ## Run it again
 
@@ -250,22 +299,6 @@ export STUDY_RESULTS=mine             # a new run, compared with the results her
 python3 scripts/run.py build/copy_if_study
 python3 scripts/analyze.py --compare mine
 ```
-
-## Pros and cons
-
-| | Pros | Cons |
-| :--- | :--- | :--- |
-| `mask` | The owners keep nothing between two actions. Up to 0.4 ms faster than `direct` for 10 kB with few matches. | One byte for each element goes to the caller, even if nothing matches, and most of them back again. Values for other localities go through the caller. |
-| `relay` | No masks on the network. About as fast as `direct` if few values move. A smaller change than `direct`. | Values for other localities still go through the caller, so its traffic grows with the input. The owners keep their masks until the copy. |
-| `direct` | The traffic of the caller is limited by its own part of the data. Fastest if many values move. | The owners keep their masks, as for `relay`. One more round trip for outputs on the caller, which is visible for small inputs. The largest change. |
-
-Keeping the masks has a price: those of the whole input are in memory at once (one byte for
-each element, spread over the owners), and they have to be released if a predicate throws.
-The prototypes do that.
-
-**Conclusion:** keeping the mask on the owner is worth it on its own and could come first.
-Sending the values directly can follow later, as it starts from the same counts and
-positions.
 
 The code in `third_party/pr9219` is by Divyanshi Talreja, from [#9219][9219].
 
