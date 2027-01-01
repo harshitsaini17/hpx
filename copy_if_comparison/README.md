@@ -12,6 +12,64 @@ locality:
 
 `relay` and `direct` are prototypes in [src/segmented_copy_if.hpp](src/segmented_copy_if.hpp).
 
+## The three versions
+
+Every locality owns a part of the input and a part of the output. The *caller* is the
+locality that calls `copy_if`. A *mask* has one byte for each element: does it match or not.
+In all versions the owners run the predicate, and matches whose output is on the same
+locality are copied there directly. The diagrams show one owner of input whose matches
+belong to another locality.
+
+### `mask`
+
+```mermaid
+sequenceDiagram
+    participant I as input owner
+    participant C as caller
+    participant O as output owner
+    I->>I: run the predicate
+    I->>C: mask, 1 byte for each element
+    C->>C: count, compute the positions
+    C->>I: mask and position
+    I->>C: matching values
+    C->>O: matching values
+```
+
+The caller needs only the number of matches, but gets the whole mask and sends it back.
+
+### `relay`
+
+```mermaid
+sequenceDiagram
+    participant I as input owner
+    participant C as caller
+    participant O as output owner
+    I->>I: run the predicate, keep the mask
+    I->>C: number of matches
+    C->>C: compute the positions
+    C->>I: position
+    I->>C: matching values
+    C->>O: matching values
+```
+
+The masks no longer travel. The values still take the way through the caller.
+
+### `direct`
+
+```mermaid
+sequenceDiagram
+    participant I as input owner
+    participant C as caller
+    participant O as output owner
+    I->>I: run the predicate, keep the mask
+    I->>C: number of matches
+    C->>C: compute the positions
+    C->>I: position
+    I->>O: matching values
+```
+
+Each value travels at most once, and the caller only handles counts and positions.
+
 ## Results
 
 - **Few matches:** keeping the mask on the owner gives almost the whole gain. 64 MB, 1%
@@ -21,7 +79,7 @@ locality:
 - **Traffic of the caller** grows with the whole input for `mask` and `relay`. For `direct`
   it is limited by the caller's own part of the input and output.
 - **Small inputs:** for 10 kB `mask` is up to 0.4 ms faster than `direct`, which needs one
-  more round trip. With two localities `relay` and `direct` are equally fast.
+  more round trip if the output is on the caller. With two localities `relay` and `direct` are equally fast.
 
 Traffic in and out of the caller, 8 MB of `double` on each locality:
 
@@ -50,6 +108,13 @@ Traffic in and out of the caller, 8 MB of `double` on each locality:
 | shifted | 50% | 12 | 98.3 | 76.2 | 4.1 |
 <!-- end traffic -->
 
+How to read it:
+- **1% matches:** nearly all traffic of `mask` is masks, so `relay` already removes it.
+- **50% matches, same localities:** the matches fill only the first half of the output, so
+  most localities have to send their values elsewhere. `mask` and `relay` send them through
+  the caller, and each added locality adds to its traffic.
+- **`direct` stays at 4 MB for 50%:** that is the caller's own share of the values.
+
 Time of a call, 4 localities, 1 Gbit/s, output on the same localities as the input. Medians,
 and ratios with 95% intervals:
 
@@ -70,6 +135,10 @@ and ratios with 95% intervals:
 | 64 MB | 100% | 134 | 24.7 | 24.8 | 5.44 [5.38, 5.50] | 1.01 [0.99, 1.02] |
 <!-- end main-1g-same -->
 
+With 100% matches every value stays on its locality. `relay` and `direct` then send almost
+nothing, and the 134 ms of `mask` come mostly from sending the masks. With 50% many values
+move, and `direct` is also faster than `relay`.
+
 Output shifted by one locality:
 
 <!-- begin main-1g-shifted -->
@@ -89,6 +158,9 @@ Output shifted by one locality:
 | 64 MB | 100% | 781 | 679 | 195 | 3.95 [3.74, 4.52] | 3.49 [3.30, 3.81] |
 <!-- end main-1g-shifted -->
 
+Here the values move even if all elements match. `mask` and `relay` send them through the
+one link of the caller, `direct` uses the links of all localities at the same time.
+
 All networks. "Faster" means that the whole interval is on one side of 1:
 
 <!-- begin summary -->
@@ -104,6 +176,9 @@ All networks. "Faster" means that the whole interval is on one side of 1:
 | 1 Gbit/s | 1 MB | 8 | 0 | 0 | 1.67 (10%, same) | 3.71 (100%, same) |
 | 1 Gbit/s | 64 MB | 8 | 0 | 0 | 2.31 (50%, same) | 7.29 (1%, shifted) |
 <!-- end summary -->
+
+`direct` is faster than `mask` for 64 MB in all 24 settings. The slower the network, the
+larger the difference. For 10 kB there is often no clear winner.
 
 ## How it was measured
 
@@ -175,6 +250,22 @@ export STUDY_RESULTS=mine             # a new run, compared with the results her
 python3 scripts/run.py build/copy_if_study
 python3 scripts/analyze.py --compare mine
 ```
+
+## Pros and cons
+
+| | Pros | Cons |
+| :--- | :--- | :--- |
+| `mask` | The owners keep nothing between two actions. Up to 0.4 ms faster than `direct` for 10 kB with few matches. | One byte for each element goes to the caller, even if nothing matches, and most of them back again. Values for other localities go through the caller. |
+| `relay` | No masks on the network. About as fast as `direct` if few values move. A smaller change than `direct`. | Values for other localities still go through the caller, so its traffic grows with the input. The owners keep their masks until the copy. |
+| `direct` | The traffic of the caller is limited by its own part of the data. Fastest if many values move. | The owners keep their masks, as for `relay`. One more round trip for outputs on the caller, which is visible for small inputs. The largest change. |
+
+Keeping the masks has a price: those of the whole input are in memory at once (one byte for
+each element, spread over the owners), and they have to be released if a predicate throws.
+The prototypes do that.
+
+**Conclusion:** keeping the mask on the owner is worth it on its own and could come first.
+Sending the values directly can follow later, as it starts from the same counts and
+positions.
 
 The code in `third_party/pr9219` is by Divyanshi Talreja, from [#9219][9219].
 
